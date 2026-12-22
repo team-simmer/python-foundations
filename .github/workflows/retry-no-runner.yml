@@ -1,0 +1,62 @@
+# Published as .github/workflows/retry-no-runner.yml in team-simmer/python-foundations and team-simmer/data-analysis-in-python.
+# GitHub sometimes has no macOS runner free, and cancels a job it couldn't start after about 15 minutes
+# ("The job was not acquired by Runner of type hosted even after multiple attempts"). No workflow setting makes it wait longer.
+# When Lesson checks fails only because of that, this reruns the jobs that didn't start, up to twice.
+# A real failure (a job that started and failed) is left alone.
+# The source is in the course repo: Python Foundations lesson 9.'s checks/ and Data Analysis in Python lesson 15.'s checks/.
+name: Retry jobs without a runner
+
+on:
+  workflow_run:
+    workflows: ["Lesson checks"]
+    types: [completed]
+
+permissions:
+  actions: write
+  checks: read
+
+jobs:
+  retry:
+    # run_attempt caps the retries if a rerun's completion triggers this workflow again.
+    if: >-
+      (github.event.workflow_run.conclusion == 'failure' || github.event.workflow_run.conclusion == 'cancelled')
+      && github.event.workflow_run.run_attempt < 4
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      RUN_ID: ${{ github.event.workflow_run.id }}
+    steps:
+      - name: Rerun the jobs GitHub never started, up to twice
+        run: |
+          # Prints "retry" when every job that didn't succeed was cancelled before it got a runner,
+          # "real" when a job started and failed, and "passed" when nothing is left to retry.
+          verdict() {
+            local bad no_runner=0 real=0
+            bad=$(gh api "repos/$GH_REPO/actions/runs/$RUN_ID/jobs?filter=latest" \
+              --jq '.jobs[] | select(.conclusion != "success" and .conclusion != "skipped") | .id')
+            [ -z "$bad" ] && { echo passed; return; }
+            for job in $bad; do
+              if gh api "repos/$GH_REPO/check-runs/$job/annotations" --jq '.[].message' | grep -q "not acquired by Runner"; then
+                no_runner=$((no_runner + 1))
+              else
+                real=$((real + 1))
+              fi
+            done
+            if [ "$real" -gt 0 ]; then echo real; else echo retry; fi
+          }
+
+          for attempt in 1 2; do
+            v=$(verdict)
+            echo "Before retry $attempt: $v"
+            [ "$v" = retry ] || break
+            gh run rerun "$RUN_ID" --failed
+            sleep 60
+            gh run watch "$RUN_ID" --interval 60 > /dev/null || true
+          done
+
+          v=$(verdict)
+          echo "Lesson checks, after retries: $v" | tee -a "$GITHUB_STEP_SUMMARY"
+          # Stay red if GitHub still found no runner, so the team-simmer account still gets the failure email.
+          [ "$v" != retry ]

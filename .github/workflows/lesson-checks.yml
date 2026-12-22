@@ -14,8 +14,8 @@ on:
       - "tests/**"
       - ".github/workflows/lesson-checks.yml"
   schedule:
-    # Every Monday, to notice when a new uv, Python, JupyterLab or tldextract changes what students see
-    - cron: "0 6 * * 1"
+    # Every Sunday evening (UTC), when GitHub has macOS runners free, to notice when a new uv, Python, JupyterLab or tldextract changes what students see
+    - cron: "0 21 * * 0"
   workflow_dispatch:
 
 env:
